@@ -1,0 +1,5 @@
+{"goal": "Pay $50.00 toward the water bill from the business checking account",
+ "facts": {"payment amount": "$50.00", "service ZIP": "10001", "current customer": "yes", "bank account": "business checking"},
+ "secrets": {"routing": {"when": "routing number"}, "account": {"when": "account number", "suffix": "#"}},
+ "rules": [{"match": "current or previous customer", "yesno": true, "key": "1"}],
+ "stop": ["convenience fee"]}
