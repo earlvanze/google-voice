@@ -56,8 +56,8 @@ def run(name, task, sec, start, states, llm):
         for i, f in enumerate(frags):  # captions arrive in pieces, with pauses between them
             ctx += " " + f; act = b.step(ctx, 1.0) if i < len(frags) - 1 else (b.step(ctx, 1.0) or b.step(ctx, 4.5) or b.step(ctx, 7))
             if act: break
-        if act is None or act[0] == "ask":
-            return (st[0] == "*", st, act, log)
+        if act is None or act[0] in ("ask", "done"):
+            return (st[0] == "*" or (act or [""])[0] == "done" and st == "st" and "ready" in act[1], st, act, log)
         shown = f"{act[0]}:{act[1]}"; b.remember(ctx, "a secret" if len(digits_only(act[1])) > 8 else shown); log.append(f"{st}<-{shown if len(act[1]) < 25 else '..'}")
         nxt = next((n for p, n in moves if re.fullmatch(p, shown, re.I)), None)
         if nxt is None:

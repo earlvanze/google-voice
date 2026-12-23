@@ -23,14 +23,15 @@ def mask(s):
     return re.sub("\0(.)", lambda m: keep[ord(m.group(1)) - 65], s)
 
 SYSTEM = """You operate an automated phone menu for the user. You get the caption of what the line just said (captions contain mishearings), the goal, known facts, names of available secrets, and earlier steps.
-Reply with ONE JSON object only: {"action": "key"|"say"|"secret"|"wait"|"ask_user", "value": "...", "commits": true|false}
+Reply with ONE JSON object only: {"action": "key"|"say"|"secret"|"wait"|"done"|"ask_user", "value": "...", "commits": true|false}
 - "key": digits to press. "say": a short phrase of at most 6 words, preferably words the menu itself offered. "secret": the NAME of a secret the line is asking for.
 - "wait": the line is still talking, greeting, or giving information, or has not asked for anything yet. Use it for unfinished menus. Menus that offer spoken choices without numbers need "say".
 - Answer a yes/no question ("are you", "is it", "do you want") with yes or no, not with a description.
 - Answer an open question ("how can I help you?", "tell me why you're calling") with "say" and a few words from the goal.
 - "seconds_of_silence" over 3 means the line has stopped and is probably waiting for you: answer if it asked anything.
 - If the line asks for a number by keypad with a pound key, include # at the end. Amounts on a keypad are dollars and cents without the point.
-- "commits" is true if this answer would charge money, place or cancel something, accept terms, or otherwise be hard to undo. Choosing a menu option, picking an amount or method, and confirming a read-back are not commits.
+- "done": the line has just given everything the goal asked for, or confirmed it is finished; value is a one-sentence result quoting what the line said. This hangs up, so never use it before the goal is met.
+- "commits" is true if this answer would charge money, place or cancel something, accept terms, or otherwise be hard to undo. Choosing a menu option, picking an amount or method, confirming a read-back, and entering details the line asks for (such as an account number) are not commits.
 - Decline offers that the goal does not ask for: saving payment details, autopay, paperless, surveys, promotions, using a stored account not named in the facts.
 - If the previous answer was not understood, use the other form (speak instead of key, or key instead of speak) if the menu allows it.
 - Allow for sound-alikes in captions: "CIP code" is ZIP code, "past do" is past due, "tree" is three. Match them to the closest fact or menu option.
@@ -103,6 +104,7 @@ class Brain:
     def check(self, kind, v, commits, ctx):
         """The model proposes; this decides."""
         if kind == "wait": return None
+        if kind == "done": return ("done", v or "finished")
         if kind == "ask_user" or kind not in ("key", "say", "secret"): return ("ask", v or "unclear prompt")
         if commits: return ("ask", "this answer may commit you: " + mask(v))
         if kind == "secret": return self.secret(v, ctx)

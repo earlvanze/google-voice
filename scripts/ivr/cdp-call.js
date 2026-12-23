@@ -15,7 +15,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(P[m.id]){P[m.id](m.result||m.erro
 await new Promise(r=>ws.onopen=r);const c=(method,params={})=>new Promise(r=>{P[++id]=r;ws.send(JSON.stringify({id,method,params}))});
 await c('Page.enable');await c('Runtime.enable');await c('Runtime.addBinding',{name:'__aud'});await c('Page.addScriptToEvaluateOnNewDocument',{source:inj});
 await c('Browser.grantPermissions',{origin:'https://voice.google.com',permissions:['audioCapture']});console.log('R ready');
-const end=async()=>{await rq('/json/close/'+t.id);process.exit(0)};setTimeout(end,20*60e3);
+const end=async()=>{await rq('/json/close/'+t.id);process.exit(0)};for(const s of ['SIGINT','SIGTERM','SIGHUP'])process.on(s,end);process.stdin.on('end',end);process.stdin.on('close',end);process.stdout.on('error',end);setTimeout(end,20*60e3);
 require('readline').createInterface({input:process.stdin}).on('line',async l=>{try{const o=JSON.parse(l);if(o.op==='nav'){await c('Page.navigate',{url:o.url});console.log('R nav')}
 else if(o.op==='eval'){const r=await c('Runtime.evaluate',{expression:o.js,returnByValue:true,awaitPromise:true,userGesture:true});console.log('R '+String(r.exceptionDetails?'EXC '+r.exceptionDetails.exception?.description:r.result?.value).replace(/\n/g,' ').slice(0,3000))}
 else if(o.op==='quit')await end()}catch(e){console.log('R ERR '+e.message)}})})().catch(e=>{console.log('R ERR '+e.message);process.exit(1)});

@@ -29,5 +29,6 @@ class T(unittest.TestCase):
     def test_readback_bad(self): self.assertEqual(brain().step("That routing number was 1 2 3 4 5. Is that correct? yes or no", 1)[0], "ask")
     def test_previously_used_is_not_a_readback(self): self.assertEqual(brain({"action": "say", "value": "no"}).step("a bank account on file that was previously used. The last four are 1 2 1 2. Use it? yes or no", 1), ("say", "no"))
     def test_mask(self): self.assertNotIn("three", mask("that was two zero three three six")); self.assertIn("$19.95", mask("you owe $19.95"))
+    def test_done(self): self.assertEqual(brain({"action": "done", "value": "Open 9 to 9"}).step("We are open 9 to 9 today.", 1), ("done", "Open 9 to 9"))
     def test_no_model_hands_over(self): self.assertEqual(brain().step("What is your PIN?", 5)[0], "ask")
 unittest.main()

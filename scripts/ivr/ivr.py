@@ -6,7 +6,7 @@ usage: ivr.py --number +18005551234 --task task.json [--secrets private.json] [-
 See brain.py for the task format. Payment authorization and anything the task does not cover is handed to you:
 write key:1, say:yes or secret:NAME to ./act within a few seconds. Audio stays in a private temp directory, deleted on exit.
 """
-import argparse, base64, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
+import argparse, base64, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
 from brain import Brain, digits, llm_from_env, mask
 
@@ -23,7 +23,7 @@ def main():
     import numpy as np
     tmp = tempfile.mkdtemp(prefix="gv-ivr-"); js = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cdp-call.js")).read()
     js = js.split("\n", 1)[1]  # drop the shebang for node -e
-    p = subprocess.Popen(shlex.split(a.node_cmd) + ["-e", js], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    p = subprocess.Popen(shlex.split(a.node_cmd) + ["-e", js], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
     st = {"n": 0, "ready": False}
     def reader():
         f = None
@@ -49,6 +49,7 @@ def main():
             cache[t] = base64.b64encode(open(out, "rb").read()).decode()
         return cache[t]
     say = lambda t: op(op="eval", js='window.__say("' + synth(t) + '")')
+    for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, lambda *_: sys.exit(1))  # so finally always runs
     try:
         for t in {"yes", "no"} | {r["say"] for r in task.get("rules", []) if "say" in r}: synth(t)  # menus wait only a few seconds
         vocab = "Automated phone menu. Press 1. ZIP code, account number, routing number, pound key, checking, representative, " + ", ".join(task.get("facts", {}))
@@ -78,6 +79,7 @@ def main():
                 rechecked = ctx  # captions split long numbers, so listen to the whole clip again before giving up
                 again = " ".join(q.text for q in model.transcribe(x[int(max(0, turn - 1) * 16000):], language="en", beam_size=5, initial_prompt=vocab)[0])
                 act = brain.readback(again, True); act = act if act and act != "none" and act[0] == "key" else ("ask", "read-back does not match")
+            if act and act[0] == "done": print("*** DONE:", act[1], flush=True); break
             if act and act[0] == "ask":
                 if told != ctx: print("*** NEEDS YOU:", act[1], flush=True); told = ctx
             elif act:
@@ -86,9 +88,13 @@ def main():
                 brain.remember(ctx, act[0] + ": " + (mask(act[1]) if hidden else act[1])); ctx = ""; turn = done.get(n, 0)
             ctx = ctx[-1200:]; time.sleep(.1)
         print("call ended" if st.get("closed") or st.get("over") else "stopped", flush=True)
+    except KeyboardInterrupt: print("stopped by you", flush=True)
     finally:
-        try: op(op="quit"); p.wait(3)
-        except Exception: p.kill()
+        op(op="quit")
+        try: p.stdin.close()  # the controller also hangs up when its input closes
+        except OSError: pass
+        try: p.wait(8)
+        except subprocess.TimeoutExpired: p.terminate(); print("WARNING: could not confirm the hang-up, check Google Voice", flush=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
 if __name__ == "__main__": main()
