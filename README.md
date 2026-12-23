@@ -129,13 +129,25 @@ MIT-0, free to use, modify, and redistribute.
 
 ## Phone menus (IVR)
 
-`scripts/ivr/ivr.py` calls a number, transcribes the menu locally with Whisper, and answers by keypad or Piper speech from a rules file. It needs `node`, `ffmpeg`, `faster-whisper` and `piper-tts`, plus a Piper voice in `PIPER_VOICE`.
+`scripts/ivr/ivr.py` calls a number, transcribes the menu locally with Whisper, and answers by keypad or Piper speech. Give it a goal and the facts it may use (`task.example.json`). A language model picks answers for menus it has not seen, and optional rules answer known prompts first.
 
 ```bash
-python3 scripts/ivr/ivr.py --number '+18005551234' --rules scripts/ivr/rules.example.json --dry-run
+pip install faster-whisper piper-tts          # also needs node and ffmpeg
+export PIPER_VOICE=/path/to/voice.onnx
+export IVR_LLM_KEY=...                        # any OpenAI-compatible endpoint: IVR_LLM_URL, IVR_LLM_MODEL
+python3 scripts/ivr/ivr.py --number '+18005551234' --task scripts/ivr/task.example.json --secrets private.json --dry-run
 ```
 
-- Get explicit approval for the number and purpose before removing `--dry-run`.
-- Prompts matching `stop` (such as payment authorization) are never answered automatically. Write `key:1` or `say:yes` to `./act` to answer one yourself.
-- Keep account digits in a private `--secrets` JSON file, never in the rules. Read-backs are confirmed only on an exact match.
-- Transcripts mask long digit runs, and audio is deleted on exit. Follow the call-recording laws that apply to you.
+Get explicit approval for the number and purpose before removing `--dry-run`.
+
+Checks enforced in code, not left to the model:
+
+- Prompts that authorize or submit something are handed to you. Write `key:1`, `say:yes` or `secret:NAME` to `./act`.
+- Amounts and numbers that are not in the task are refused.
+- Secrets come from the private file. The model sees only their names, and each is sent only when the prompt matches its `when`.
+- Long read-backs are confirmed only on an exact match.
+- Transcripts mask long numbers. Audio is deleted on exit.
+
+The model provider receives masked captions plus the goal and facts, so put sensitive values in `secrets`. It handles menus, not conversations with people. Follow the call-recording laws that apply to you.
+
+Test without calling anyone, from `scripts/ivr`: `python3 test_ivr.py` (no network), `python3 simulate.py` (model against simulated lines), or run `ivr.py` with `--node-cmd "python3 fake_line.py 'pharmacy status'"` for the full audio path.

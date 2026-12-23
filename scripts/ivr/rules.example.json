@@ -1,7 +1,0 @@
-{"stop": ["authorize", "confirm this payment", "submit (this|your) payment"],
- "readback": ["routing", "account"],
- "rules": [
-  {"match": "current or previous customer", "yesno": true, "key": "1"},
-  {"match": "payment options.*main menu", "say": "make a payment"},
-  {"match": "what.s your routing number", "secret": "routing"},
-  {"match": "what.s your.{0,40}account number", "secret": "account", "suffix": "#"}]}

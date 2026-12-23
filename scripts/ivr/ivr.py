@@ -1,47 +1,24 @@
 #!/usr/bin/env python3
-"""Navigate a phone menu (IVR) over Google Voice: listen with Whisper, answer by keypad or speech.
+"""Work through a phone menu (IVR) over Google Voice: listen with Whisper, answer by keypad or speech.
 
-usage: ivr.py --number +18005551234 --rules rules.json [--secrets private.json] [--node-cmd "node"] [--dry-run]
+usage: ivr.py --number +18005551234 --task task.json [--secrets private.json] [--dry-run]
 
-rules.json: {"stop": ["authorize"], "rules": [{"match": "regex", "yesno": true, "key": "1"},
-             {"match": "...", "say": "make a payment"}, {"match": "...", "secret": "routing", "suffix": "#"}],
-             "readback": ["routing"]}
-Anything matching "stop" is never answered automatically: write key:1 or say:yes to ./act yourself.
-Audio and transcripts live in a private temp directory and are deleted on exit.
+See brain.py for the task format. Payment authorization and anything the task does not cover is handed to you:
+write key:1, say:yes or secret:NAME to ./act within a few seconds. Audio stays in a private temp directory, deleted on exit.
 """
 import argparse, base64, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
 
-WORDS = dict(zip("zero oh one two three four five six seven eight nine".split(), "00123456789"))
-def digits(s): return "".join(WORDS.get(w.lower(), w if w.isdigit() else "") for w in re.findall(r"\d|[a-zA-Z]+", s))
-def mask(s):
-    if "$" in s: return s
-    return re.sub(r"(?i)((\d|\b(zero|oh|one|two|three|four|five|six|seven|eight|nine)\b)[ ,.-]*){4,}", "[number] ", s)
-
-def decide(ctx, quiet, rules, secrets):
-    """Return ("stop"|"key"|"say"|"mismatch", value) or None to keep listening. Pure, so it can be tested offline."""
-    if quiet < .7 or not ctx.strip(): return None
-    if any(re.search(p, ctx, re.I | re.S) for p in rules.get("stop", [])): return ("stop", None)
-    ask = re.search(r"yes or no|press (two|2)|say no", ctx, re.I) or quiet > 3
-    m = list(re.finditer(r"(?i)number was|that was", ctx))
-    if m:
-        if not (ask and re.search(r"correct|right", ctx, re.I)): return None
-        heard = digits(re.split(r"(?i)is that", ctx[m[-1].end():])[0])
-        ok = any(heard == str(secrets.get(n, "")) for n in rules.get("readback", []))
-        return ("key", "1") if ok and heard else ("mismatch", len(heard))
-    for r in rules["rules"]:
-        if re.search(r["match"], ctx, re.I | re.S):
-            if r.get("yesno") and not ask: return None
-            if "say" in r: return ("say", r["say"])
-            return ("key", str(secrets[r["secret"]]) + r.get("suffix", "") if "secret" in r else r["key"])
-    return None
+from brain import Brain, digits, llm_from_env, mask
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument("--number", required=True); a.add_argument("--rules", required=True)
+    a = argparse.ArgumentParser(); a.add_argument("--number", required=True); a.add_argument("--task", required=True)
     a.add_argument("--secrets"); a.add_argument("--node-cmd", default="node"); a.add_argument("--piper-voice", default=os.getenv("PIPER_VOICE"))
     a.add_argument("--authuser", default="0"); a.add_argument("--dry-run", action="store_true"); a = a.parse_args()
     if not re.fullmatch(r"\+\d{8,15}", a.number): sys.exit("number must be E.164, e.g. +18005551234")
-    rules = json.load(open(a.rules)); secrets = json.load(open(a.secrets)) if a.secrets else {}
-    if a.dry_run: print("would call", a.number, "with", len(rules["rules"]), "rules"); return
+    task = json.load(open(a.task)); secrets = json.load(open(a.secrets)) if a.secrets else {}
+    llm = llm_from_env(); brain = Brain(task, secrets, llm)
+    if a.dry_run: print("would call", a.number, "| goal:", task["goal"], "| planner:", "on" if llm else "off, rules only"); return
+    if not a.piper_voice: sys.exit("set PIPER_VOICE or --piper-voice to a Piper .onnx voice")
     from faster_whisper import WhisperModel
     import numpy as np
     tmp = tempfile.mkdtemp(prefix="gv-ivr-"); js = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cdp-call.js")).read()
@@ -56,10 +33,13 @@ def main():
             elif k == "A" and f: f.write(base64.b64decode(v)); f.flush()
             elif k == "R":
                 if v == "ready": st["ready"] = True
-                if "ended" in v or v.startswith("no "): print("browser:", v)
+                if v == "CALL ENDED": st["over"] = True
+                elif v.startswith(("no ", "EXC", "ERR")): print("browser:", v[:200])
         st["closed"] = True
     threading.Thread(target=reader, daemon=True).start()
-    def op(**o): p.stdin.write(json.dumps(o) + "\n"); p.stdin.flush()
+    def op(**o):
+        try: p.stdin.write(json.dumps(o) + "\n"); p.stdin.flush()
+        except BrokenPipeError: st["closed"] = True
     def key(d): op(op="eval", js="(()=>{for(const p of window.__pcs||[]){if(p.connectionState==='closed')continue;for(const s of p.getSenders())if(s.dtmf&&s.dtmf.canInsertDTMF){s.dtmf.insertDTMF(" + json.dumps(d) + ",160,90);return 'sent'}}return 'no dtmf'})()")
     cache = {}
     def synth(t):
@@ -70,34 +50,42 @@ def main():
         return cache[t]
     say = lambda t: op(op="eval", js='window.__say("' + synth(t) + '")')
     try:
-        for r in rules["rules"]:
-            if "say" in r: synth(r["say"])  # prepared up front: menus wait only a few seconds
+        for t in {"yes", "no"} | {r["say"] for r in task.get("rules", []) if "say" in r}: synth(t)  # menus wait only a few seconds
+        vocab = "Automated phone menu. Press 1. ZIP code, account number, routing number, pound key, checking, representative, " + ", ".join(task.get("facts", {}))
         model = WhisperModel("base.en", device="cpu", compute_type="int8")
         while not st["ready"]: time.sleep(.2)
         op(op="nav", url=f"https://voice.google.com/u/{a.authuser}/calls?a=nc,%2B{a.number[1:]}"); time.sleep(8)
         op(op="eval", js="(()=>{const d=[...document.querySelectorAll('[role=dialog],mat-dialog-container')].find(e=>e.innerText.replace(/\\D/g,'').includes(" + json.dumps(a.number[-10:]) + "));if(!d)return 'no dialog';[...d.querySelectorAll('button')].find(b=>b.innerText.trim()==='Call').click();return 'dialed'})()")
-        ctx = ""; last = time.time(); done = {}; told = None; start = time.time()
-        while not st.get("closed") and time.time() - start < 1200:
+        ctx = ""; last = time.time(); done = {}; told = None; rechecked = None; turn = 0; x = None; start = time.time()
+        while not st.get("closed") and not st.get("over") and time.time() - start < 1200:
             if os.path.exists("act"):
-                k, v = open("act").read().strip().split(":", 1); os.remove("act"); (key if k == "key" else say)(v); ctx = ""; told = None
+                k, v = open("act").read().strip().split(":", 1); os.remove("act"); (key(brain.s[v]) if k == "secret" else key(v) if k == "key" else say(v)); brain.remember(ctx, "answered by the user"); ctx = ""; told = None
             n = st["n"]; new = False
             if n:
                 s = done.get(n, 0)
                 raw = subprocess.run(["ffmpeg", "-v", "quiet", "-i", f"{tmp}/{n}.webm", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], capture_output=True).stdout
                 x = np.frombuffer(raw, np.int16).astype("float32") / 32768; tot = len(x) / 16000
                 if tot - s > 1.2:
-                    segs = list(model.transcribe(x[int(s * 16000):], language="en", beam_size=1, vad_filter=True)[0])
+                    segs = list(model.transcribe(x[int(s * 16000):], language="en", beam_size=1, initial_prompt=vocab, vad_filter=True)[0])
                     out = [q for q in segs if q.end < tot - s - .7]
                     for q in out: ctx += " " + q.text.strip(); print(mask(q.text.strip()), flush=True); new = True
                     if out: done[n] = s + out[-1].end
                     elif not segs and tot - s > 6: done[n] = tot - 2
             if new: last = time.time(); told = None
-            act = decide(ctx, time.time() - last, rules, secrets)
-            if act and act[0] in ("stop", "mismatch"):
-                if told != act: print("*** NEEDS YOU:", act[0], flush=True); told = act
+            if ctx and time.time() - last > 45: print("line has been silent for 45 seconds, hanging up"); break
+            act = brain.step(ctx, time.time() - last)
+            if act and act[0] == "ask" and "read-back" in act[1] and rechecked != ctx:
+                rechecked = ctx  # captions split long numbers, so listen to the whole clip again before giving up
+                again = " ".join(q.text for q in model.transcribe(x[int(max(0, turn - 1) * 16000):], language="en", beam_size=5, initial_prompt=vocab)[0])
+                act = brain.readback(again, True); act = act if act and act != "none" and act[0] == "key" else ("ask", "read-back does not match")
+            if act and act[0] == "ask":
+                if told != ctx: print("*** NEEDS YOU:", act[1], flush=True); told = ctx
             elif act:
-                (key if act[0] == "key" else say)(act[1]); print("->", "keys" if act[0] == "key" else "said " + act[1], flush=True); ctx = ""
-            ctx = ctx[-900:]; time.sleep(.2)
+                hidden = act[0] == "key" and len(act[1]) > 3
+                (key if act[0] == "key" else say)(act[1]); print("->", act[0], "[number]" if hidden else act[1], flush=True)
+                brain.remember(ctx, act[0] + ": " + (mask(act[1]) if hidden else act[1])); ctx = ""; turn = done.get(n, 0)
+            ctx = ctx[-1200:]; time.sleep(.1)
+        print("call ended" if st.get("closed") or st.get("over") else "stopped", flush=True)
     finally:
         try: op(op="quit"); p.wait(3)
         except Exception: p.kill()
